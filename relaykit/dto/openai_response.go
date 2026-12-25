@@ -126,10 +126,38 @@ func (c *ChatCompletionsStreamResponseChoiceDelta) SetReasoningContent(s string)
 
 type ToolCallResponse struct {
 	// Index is not nil only in chat completion chunk object
-	Index    *int             `json:"index,omitempty"`
-	ID       string           `json:"id,omitempty"`
-	Type     any              `json:"type"`
-	Function FunctionResponse `json:"function"`
+	Index    *int                    `json:"index,omitempty"`
+	ID       string                  `json:"id,omitempty"`
+	Type     any                     `json:"type"`
+	Function FunctionResponse        `json:"function"`
+	Custom   *CustomToolCallResponse `json:"custom,omitempty"`
+}
+
+func (c ToolCallResponse) MarshalJSON() ([]byte, error) {
+	if c.Custom != nil &&
+		c.Function.Description == "" &&
+		c.Function.Name == "" &&
+		c.Function.Parameters == nil &&
+		c.Function.Arguments == "" {
+		return kitutil.Marshal(struct {
+			Index  *int                    `json:"index,omitempty"`
+			ID     string                  `json:"id,omitempty"`
+			Type   any                     `json:"type,omitempty"`
+			Custom *CustomToolCallResponse `json:"custom"`
+		}{
+			Index:  c.Index,
+			ID:     c.ID,
+			Type:   c.Type,
+			Custom: c.Custom,
+		})
+	}
+	type Alias ToolCallResponse
+	return kitutil.Marshal((*Alias)(&c))
+}
+
+type CustomToolCallResponse struct {
+	Name  string `json:"name,omitempty"`
+	Input string `json:"input"`
 }
 
 func (c *ToolCallResponse) SetIndex(i int) {
@@ -184,6 +212,9 @@ func (c *ChatCompletionsStreamResponse) ClearToolCalls() {
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].ID = ""
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Type = nil
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Function.Name = ""
+			if c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Custom != nil {
+				c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Custom.Name = ""
+			}
 		}
 	}
 }
@@ -384,9 +415,26 @@ type OpenAIResponsesResponse struct {
 	Metadata           json.RawMessage    `json:"metadata"`
 }
 
+// MarkIncomplete gives the terminal event precedence over a missing, null
+// or contradictory completed status without turning failures into successes.
+func (o *OpenAIResponsesResponse) MarkIncomplete() {
+	if status := o.StatusString(); status == "" || status == "completed" {
+		o.Status = []byte(`"incomplete"`)
+	}
+}
+
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构
 func (o *OpenAIResponsesResponse) GetOpenAIError() *types.OpenAIError {
 	return GetOpenAIError(o.Error)
+}
+
+func (o *OpenAIResponsesResponse) StatusString() string {
+	if o == nil || len(o.Status) == 0 {
+		return ""
+	}
+	var status string
+	_ = kitutil.Unmarshal(o.Status, &status)
+	return strings.TrimSpace(status)
 }
 
 type IncompleteDetails struct {
@@ -568,6 +616,14 @@ func (r *ResponsesOutput) ArgumentsString() string {
 	return ResponsesArgumentsString(r.Arguments)
 }
 
+// InputString returns custom tool call input in the string form expected by Chat Completions.
+func (r *ResponsesOutput) InputString() string {
+	if r == nil {
+		return ""
+	}
+	return ResponsesArgumentsString(r.Input)
+}
+
 // ResponsesArgumentsString returns function call arguments in the string form expected by Chat Completions.
 func ResponsesArgumentsString(arguments json.RawMessage) string {
 	return kitutil.JsonRawMessageToString(arguments)
@@ -630,6 +686,26 @@ type ResponsesStreamResponse struct {
 	SummaryIndex *int                           `json:"summary_index,omitempty"`
 	ItemID       string                         `json:"item_id,omitempty"`
 	Part         *ResponsesReasoningSummaryPart `json:"part,omitempty"`
+}
+
+// FailureType identifies the standard error event and its legacy variants.
+// A failed status under any other event is a failure, not a successful end.
+func (e *ResponsesStreamResponse) FailureType() string {
+	if e == nil {
+		return ""
+	}
+	switch e.Type {
+	case "error", "response.error", "response.failed":
+		return e.Type
+	}
+	if e.Response.StatusString() == "failed" {
+		return "error"
+	}
+	return ""
+}
+
+func (e *ResponsesStreamResponse) IsFailure() bool {
+	return e.FailureType() != ""
 }
 
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构
