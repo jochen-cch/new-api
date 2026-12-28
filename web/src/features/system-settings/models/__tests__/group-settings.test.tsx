@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   fireEvent,
   render,
@@ -27,12 +28,46 @@ import {
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import { positiveIntegerSchema } from '../../utils/numeric-field'
 import { GroupRatioForm } from '../group-ratio-form'
+
+const usersApi = vi.hoisted(() => ({
+  getUser: vi.fn(),
+  searchUsers: vi.fn(),
+}))
+
+vi.mock('@/features/users/api', () => ({
+  getUser: usersApi.getUser,
+  searchUsers: usersApi.searchUsers,
+}))
+
+const users = [
+  { id: 7, username: 'alice' },
+  { id: 8, username: 'bob' },
+]
+
+beforeEach(() => {
+  usersApi.getUser.mockImplementation(async (id: number) => {
+    const user = users.find((item) => item.id === id)
+    return user ? { success: true, data: user } : { success: false }
+  })
+  usersApi.searchUsers.mockImplementation(
+    async ({ keyword = '' }: { keyword?: string }) => {
+      const term = keyword.trim().toLowerCase()
+      const items = users.filter((user) =>
+        user.username.toLowerCase().includes(term)
+      )
+      return {
+        success: true,
+        data: { items, total: items.length, page: 1, page_size: 20 },
+      }
+    }
+  )
+})
 
 const defaults = {
   GroupRatio: '{"default":1,"vip":0.8}',
@@ -69,20 +104,25 @@ function Fixture(props: {
   modelOptions?: string[]
 }) {
   const [actions, setActions] = useState<HTMLDivElement | null>(null)
+  const [queryClient] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  )
   const form = useForm({
     defaultValues: { ...defaults, ...props.initial },
     resolver: zodResolver(schema),
   })
   return (
-    <SettingsPageProvider actionsContainer={actions}>
-      <div ref={setActions} />
-      <GroupRatioForm
-        form={form}
-        onSave={props.onSave ?? (async () => {})}
-        isSaving={props.isSaving ?? false}
-        modelOptions={props.modelOptions}
-      />
-    </SettingsPageProvider>
+    <QueryClientProvider client={queryClient}>
+      <SettingsPageProvider actionsContainer={actions}>
+        <div ref={setActions} />
+        <GroupRatioForm
+          form={form}
+          onSave={props.onSave ?? (async () => {})}
+          isSaving={props.isSaving ?? false}
+          modelOptions={props.modelOptions}
+        />
+      </SettingsPageProvider>
+    </QueryClientProvider>
   )
 }
 
@@ -371,7 +411,12 @@ describe('group settings workspace', () => {
       />
     )
     await user.click(screen.getByRole('tab', { name: 'Model ratios' }))
-    expect(screen.getByRole('button', { name: 'Rules for 7' })).toBeVisible()
+    expect(
+      await screen.findByRole('button', { name: 'Rules for alice' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Rules for 7' })
+    ).not.toBeInTheDocument()
     // The negative ratio is unusable, so it never becomes an editable row.
     expect(
       screen.getAllByRole('combobox', { name: 'Model name' })
@@ -385,6 +430,40 @@ describe('group settings workspace', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     expect(JSON.parse(onSave.mock.calls[0][0].UserModelRatio)).toEqual({
       '7': { 'gpt-4': 0.15, 'free-model': 0 },
+    })
+  })
+
+  it('selects a customer from the user list and saves the numeric user id', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    render(<Fixture onSave={onSave} />)
+    await user.click(screen.getByRole('tab', { name: 'Model ratios' }))
+
+    const select = screen.getByRole('combobox', { name: 'Select a user' })
+    await user.click(select)
+    await user.type(select, 'ali')
+    await waitFor(() =>
+      expect(usersApi.searchUsers).toHaveBeenCalledWith(
+        expect.objectContaining({ keyword: 'ali' })
+      )
+    )
+    await user.click(await screen.findByRole('option', { name: /alice/ }))
+    await user.click(screen.getByRole('button', { name: 'Add customer' }))
+
+    expect(
+      await screen.findByRole('button', { name: 'Rules for alice' })
+    ).toBeVisible()
+    await user.type(
+      screen.getByRole('combobox', { name: 'Model name' }),
+      'gpt-4'
+    )
+    await user.type(screen.getByRole('textbox', { name: 'Group ratio' }), '0.5')
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(JSON.parse(onSave.mock.calls[0][0].UserModelRatio)).toEqual({
+      '7': { 'gpt-4': 0.5 },
     })
   })
 

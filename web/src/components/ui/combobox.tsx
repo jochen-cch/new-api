@@ -48,6 +48,8 @@ type LegacyComboboxProps = {
   searchPlaceholder?: string
   emptyText?: string
   allowCustomValue?: boolean
+  /** Called with the typed query; filtering is left to the caller when set. */
+  onSearchChange?: (value: string) => void
   showSelectedIcon?: boolean
   className?: string
   popupClassName?: string
@@ -106,33 +108,43 @@ function OptionCombobox(props: LegacyComboboxProps) {
   const selected = props.options.find((option) => option.value === props.value)
   const displayedValue = selected?.label ?? props.value ?? ''
   return (
-    <ComboboxPrimitive.Root
-      items={props.options}
-      value={selected ?? null}
-      name={props.name}
-      disabled={props.disabled}
-      open={open && !props.disabled}
-      inputValue={open ? search : displayedValue}
-      onInputValueChange={(value, details) => {
-        if (details.reason === 'input-change') setSearch(value)
-      }}
-      onOpenChange={(nextOpen, details) => {
-        setOpen(nextOpen)
-        if (details.reason !== 'input-change') setSearch('')
-      }}
-      onValueChange={(option) => {
-        if (option) props.onValueChange?.(option.value)
-      }}
-      filter={(option, query) => {
-        const term = query.trim().toLowerCase()
-        return (
-          option.label.toLowerCase().includes(term) ||
-          option.value.toLowerCase().includes(term)
-        )
-      }}
-      isItemEqualToValue={(item, value) => item.value === value.value}
-    >
-      <div ref={anchor} className={cn('min-w-0', props.className)}>
+    <div ref={anchor} className={cn('min-w-0', props.className)}>
+      <ComboboxPrimitive.Root
+        items={props.options}
+        value={selected ?? null}
+        name={props.name}
+        disabled={props.disabled}
+        open={open && !props.disabled}
+        inputValue={open ? search : displayedValue}
+        onInputValueChange={(value, details) => {
+          if (details.reason === 'input-change') {
+            setSearch(value)
+            props.onSearchChange?.(value)
+          }
+        }}
+        onOpenChange={(nextOpen, details) => {
+          setOpen(nextOpen)
+          if (details.reason !== 'input-change') {
+            setSearch('')
+            if (!nextOpen) props.onSearchChange?.('')
+          }
+        }}
+        onValueChange={(option) => {
+          if (option) props.onValueChange?.(option.value)
+        }}
+        filter={
+          props.onSearchChange
+            ? null
+            : (option, query) => {
+                const term = query.trim().toLowerCase()
+                return (
+                  option.label.toLowerCase().includes(term) ||
+                  option.value.toLowerCase().includes(term)
+                )
+              }
+        }
+        isItemEqualToValue={(item, value) => item.value === value.value}
+      >
         <ComboboxInput
           ref={props.ref}
           id={props.id}
@@ -151,7 +163,7 @@ function OptionCombobox(props: LegacyComboboxProps) {
             props.searchPlaceholder ?? props.placeholder ?? t('Search...')
           }
           triggerAriaLabel={props['aria-label'] ?? t('Open')}
-          className='h-full min-h-8 w-full'
+          className='h-8 w-full'
         >
           {props.showSelectedIcon && !open && selected?.icon && (
             <InputGroupAddon align='inline-start' aria-hidden='true'>
@@ -159,32 +171,32 @@ function OptionCombobox(props: LegacyComboboxProps) {
             </InputGroupAddon>
           )}
         </ComboboxInput>
-      </div>
-      <ComboboxContent anchor={anchor} className={props.popupClassName}>
-        <ComboboxEmpty>
-          {props.emptyText ?? t('No results found')}
-        </ComboboxEmpty>
-        <ComboboxList>
-          {(option: ComboboxInputOption) => (
-            <ComboboxItem
-              key={option.value}
-              value={option}
-              disabled={option.disabled}
-            >
-              {option.icon && <span aria-hidden>{option.icon}</span>}
-              <span className='min-w-0 break-words'>
-                {option.label}
-                {option.description && (
-                  <span className='text-muted-foreground block text-xs break-all'>
-                    {option.description}
-                  </span>
-                )}
-              </span>
-            </ComboboxItem>
-          )}
-        </ComboboxList>
-      </ComboboxContent>
-    </ComboboxPrimitive.Root>
+        <ComboboxContent anchor={anchor} className={props.popupClassName}>
+          <ComboboxEmpty>
+            {props.emptyText ?? t('No results found')}
+          </ComboboxEmpty>
+          <ComboboxList>
+            {(option: ComboboxInputOption) => (
+              <ComboboxItem
+                key={option.value}
+                value={option}
+                disabled={option.disabled}
+              >
+                {option.icon && <span aria-hidden>{option.icon}</span>}
+                <span className='min-w-0 break-words'>
+                  {option.label}
+                  {option.description && (
+                    <span className='text-muted-foreground block text-xs break-all'>
+                      {option.description}
+                    </span>
+                  )}
+                </span>
+              </ComboboxItem>
+            )}
+          </ComboboxList>
+        </ComboboxContent>
+      </ComboboxPrimitive.Root>
+    </div>
   )
 }
 
@@ -246,7 +258,7 @@ function ComboboxInput({
   return (
     <InputGroup className={cn('w-auto', className)}>
       <ComboboxPrimitive.Input
-        render={<InputGroupInput disabled={disabled} />}
+        render={<InputGroupInput disabled={disabled} className='h-full' />}
         {...props}
       />
       <InputGroupAddon align='inline-end'>

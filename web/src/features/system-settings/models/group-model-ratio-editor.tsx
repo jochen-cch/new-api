@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueries, useQuery } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ChevronDown,
@@ -44,6 +45,9 @@ import {
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { getUser, searchUsers } from '@/features/users/api'
+import { useDebounce } from '@/hooks/use-debounce'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { parseNestedRatioMap } from '../utils/json-parser'
 
@@ -52,6 +56,7 @@ const sectionHeaderClassName = 'gap-2 border-b'
 
 // Model keys are the billing model name; "*" matches every model.
 const MODEL_RATIO_WILDCARD = '*'
+const USER_OPTION_PAGE_SIZE = 20
 
 export type ModelRatioSubjectKind = 'user_id' | 'group'
 
@@ -140,6 +145,76 @@ type SubjectModelSelectProps = {
   onValueChange: (value: string) => void
 }
 
+type UserSubjectSelectProps = {
+  id: string
+  value: string
+  placeholder: string
+  onValueChange: (value: string) => void
+}
+
+// Users can be created at any time, so the selector searches the server and
+// uses the numeric user id as the stored subject while showing usernames.
+function UserSubjectSelect(props: UserSubjectSelectProps) {
+  const { t } = useTranslation()
+  const [keyword, setKeyword] = useState('')
+  const [picked, setPicked] = useState<{ value: string; label: string } | null>(
+    null
+  )
+  const debouncedKeyword = useDebounce(keyword, 300)
+  const userQuery = useQuery({
+    queryKey: ['group-model-ratio-users', debouncedKeyword],
+    queryFn: async () => {
+      const result = requireServerSuccess(
+        await searchUsers({
+          keyword: debouncedKeyword,
+          p: 1,
+          page_size: USER_OPTION_PAGE_SIZE,
+        })
+      )
+      return result.data?.items ?? []
+    },
+    placeholderData: (previousData) => previousData,
+    staleTime: 60 * 1000,
+    meta: { errorToast: false },
+  })
+  const users = userQuery.data
+
+  const options = useMemo(() => {
+    const mapped = (users ?? []).map((user) => ({
+      value: String(user.id),
+      label: user.username,
+      description: `${t('ID')}: ${user.id}`,
+    }))
+    if (props.value && !mapped.some((option) => option.value === props.value)) {
+      mapped.unshift({
+        value: props.value,
+        label:
+          (picked?.value === props.value ? picked.label : '') || props.value,
+        description: `${t('ID')}: ${props.value}`,
+      })
+    }
+    return mapped
+  }, [picked, props.value, t, users])
+
+  return (
+    <Combobox
+      id={props.id}
+      options={options}
+      value={props.value || null}
+      onSearchChange={setKeyword}
+      onValueChange={(value) => {
+        if (!value) return
+        const pickedOption = options.find((option) => option.value === value)
+        setPicked({ value, label: pickedOption?.label ?? value })
+        props.onValueChange(value)
+      }}
+      className='min-w-0'
+      placeholder={props.placeholder}
+      aria-label={props.placeholder}
+    />
+  )
+}
+
 // A subject is either a numeric customer id or a group name; group names may be
 // typed by hand because new groups can be configured before they appear.
 function SubjectModelSelect(props: SubjectModelSelectProps) {
@@ -153,16 +228,11 @@ function SubjectModelSelect(props: SubjectModelSelectProps) {
 
   if (props.subjectKind === 'user_id') {
     return (
-      <Input
+      <UserSubjectSelect
         id={props.id}
-        className='min-w-0'
-        type='number'
-        min={1}
-        step={1}
         value={props.value}
-        aria-label={props.placeholder}
         placeholder={props.placeholder}
-        onChange={(e) => props.onValueChange(e.target.value)}
+        onValueChange={props.onValueChange}
       />
     )
   }
@@ -185,6 +255,7 @@ function SubjectModelSelect(props: SubjectModelSelectProps) {
 
 type ModelRatioSectionProps = {
   subject: string
+  subjectLabel: string
   subjectKind: ModelRatioSubjectKind
   items: ModelRatioRule[]
   modelOptions: string[]
@@ -214,7 +285,9 @@ function ModelRatioSubjectSection(props: ModelRatioSectionProps) {
                 className='h-auto min-w-0 justify-start whitespace-normal'
               />
             }
-            aria-label={t('Rules for {{subject}}', { subject: props.subject })}
+            aria-label={t('Rules for {{subject}}', {
+              subject: props.subjectLabel,
+            })}
           >
             {open ? (
               <ChevronUp className='h-4 w-4' />
@@ -222,7 +295,7 @@ function ModelRatioSubjectSection(props: ModelRatioSectionProps) {
               <ChevronDown className='h-4 w-4' />
             )}
             <span className='min-w-0 truncate font-semibold'>
-              {props.subject}
+              {props.subjectLabel}
             </span>
             {!isKnownSubject && (
               <StatusBadge variant='danger' copyable={false}>
@@ -253,7 +326,9 @@ function ModelRatioSubjectSection(props: ModelRatioSectionProps) {
               variant='ghost'
               size='sm'
               className='text-destructive h-7 w-7 p-0'
-              aria-label={t('Remove {{subject}}', { subject: props.subject })}
+              aria-label={t('Remove {{subject}}', {
+                subject: props.subjectLabel,
+              })}
               onClick={() => props.onRemoveSubject(props.subject)}
             >
               <Trash2 className='h-4 w-4' />
@@ -402,6 +477,40 @@ function ModelRatioLevel(props: ModelRatioLevelProps) {
 
   const grouped = useMemo(() => groupRules(rules), [rules])
 
+  const userSubjectIds = useMemo(
+    () =>
+      subjectKind === 'user_id'
+        ? [
+            ...new Set(
+              grouped.map((group) => group.subject.trim()).filter(isUserId)
+            ),
+          ]
+        : [],
+    [grouped, subjectKind]
+  )
+  const userQueries = useQueries({
+    queries:
+      subjectKind === 'user_id'
+        ? userSubjectIds.map((id) => ({
+            queryKey: ['group-model-ratio-user', id],
+            queryFn: async () => {
+              const result = requireServerSuccess(await getUser(Number(id)))
+              return result.data ?? null
+            },
+            staleTime: 5 * 60 * 1000,
+            meta: { errorToast: false },
+          }))
+        : [],
+  })
+  const userNames = useMemo(() => {
+    const names: Record<string, string> = {}
+    for (const query of userQueries) {
+      const user = query.data
+      if (user) names[String(user.id)] = user.username
+    }
+    return names
+  }, [userQueries])
+
   const subjectCandidates = useMemo(() => {
     if (subjectKind === 'user_id') return []
     const used = new Set(grouped.map((group) => group.subject))
@@ -445,6 +554,11 @@ function ModelRatioLevel(props: ModelRatioLevelProps) {
               <ModelRatioSubjectSection
                 key={group.subject}
                 subject={group.subject}
+                subjectLabel={
+                  subjectKind === 'user_id'
+                    ? (userNames[group.subject] ?? group.subject)
+                    : group.subject
+                }
                 subjectKind={subjectKind}
                 items={group.items}
                 modelOptions={props.modelOptions}
@@ -523,9 +637,9 @@ export function GroupModelRatioRulesEditor(
         description={t(
           'Ratio overrides for a single customer, identified by user ID.'
         )}
-        subjectLabel={t('User ID')}
+        subjectLabel={t('User')}
         addLabel={t('Add customer')}
-        subjectPlaceholder={t('Enter a user ID')}
+        subjectPlaceholder={t('Select a user')}
         subjectKind='user_id'
         value={props.userModelRatio}
         groupOptions={props.groupOptions}

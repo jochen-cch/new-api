@@ -153,6 +153,34 @@ describe('searchable single selection', () => {
     expect(screen.getByText('gemini')).toHaveTextContent('gemini')
   })
 
+  it('leaves filtering to the caller and resets the query when closed', async () => {
+    const onSearchChange = vi.fn()
+    const remoteOptions = [
+      { value: '7', label: 'alice' },
+      { value: '8', label: 'bob' },
+    ]
+    render(
+      <Combobox
+        options={remoteOptions}
+        value={null}
+        onValueChange={vi.fn()}
+        onSearchChange={onSearchChange}
+        aria-label='Customer'
+        placeholder='Select a customer'
+      />
+    )
+    const user = userEvent.setup()
+    const input = screen.getByRole('combobox', { name: 'Customer' })
+    await user.click(input)
+    await user.type(input, 'ali')
+    expect(onSearchChange).toHaveBeenLastCalledWith('ali')
+    // The caller owns filtering, so every remote option stays visible.
+    expect(screen.getByRole('option', { name: 'alice' })).toBeVisible()
+    expect(screen.getByRole('option', { name: 'bob' })).toBeVisible()
+    await user.keyboard('{Escape}')
+    expect(onSearchChange).toHaveBeenLastCalledWith('')
+  })
+
   it('respects disabled controls and options', async () => {
     const change = vi.fn()
     const view = render(
